@@ -185,6 +185,28 @@
       </div>
     </div>
 
+    <div class="panel open" id="p-position">
+      <div class="panel-header" onclick="togglePanel('p-position')"><span>Position</span><span class="arrow">▶</span></div>
+      <div class="panel-body">
+        <div class="row">
+          <label>Image scale</label>
+          <input type="range" id="imgScaleSlider" min="0.1" max="3" step="0.01" value="1" oninput="updateSlider('imgScale',this.value)">
+          <span class="val" id="imgScaleVal">1.00</span>
+        </div>
+        <div class="row">
+          <label>X</label>
+          <input type="range" id="offXSlider" min="-100" max="100" step="1" value="0" oninput="updateSlider('offX',this.value)">
+          <span class="val" id="offXVal">0</span>
+        </div>
+        <div class="row">
+          <label>Y</label>
+          <input type="range" id="offYSlider" min="-100" max="100" step="1" value="0" oninput="updateSlider('offY',this.value)">
+          <span class="val" id="offYVal">0</span>
+        </div>
+        <button class="btn" style="width:100%;margin-top:4px" onclick="resetPosition()">Reset position</button>
+      </div>
+    </div>
+
     <div class="panel open" id="p-baseshape">
       <div class="panel-header" onclick="togglePanel('p-baseshape')"><span>Shape</span><span class="arrow">▶</span></div>
       <div class="panel-body">
@@ -361,6 +383,8 @@
 
 <script>
 const LEVELS = 7;
+const EMPTY_CELL = 255; // grid cell outside the picture: draw nothing
+let pictureRect = null; // where the source picture sits inside the frame (source-canvas px)
 const SHADE_COLORS = ['#0d0d0d','#2b2b2b','#555555','#808080','#aaaaaa','#d4d4d4','#f5f5f5'];
 
 let state = {
@@ -369,6 +393,7 @@ let state = {
   baseShapeSvgData: null, baseShapeImgs: new Array(7).fill(null),
   bgColor: '#0a0a0a', threshold: 128, contrast: 1.0,
   scale: 0.85, toneScale: 1.0, invert: false, invertScale: false,
+  imgScale: 1, offX: 0, offY: 0,
   rotation: 0, ditherMode: 'ordered', levels: 7, activeTone: 3,
   svgData: new Array(7).fill(null),
   svgColors: ['#0d0d0d','#2b2b2b','#555555','#808080','#aaaaaa','#d4d4d4','#f5f5f5'],
@@ -393,6 +418,7 @@ function snapshotableKeys() {
     cropRatio: state.cropRatio, baseShape: state.baseShape, bgColor: state.bgColor,
     threshold: state.threshold, contrast: state.contrast,
     scale: state.scale, toneScale: state.toneScale,
+    imgScale: state.imgScale, offX: state.offX, offY: state.offY,
     invert: state.invert, invertScale: state.invertScale,
     rotation: state.rotation, ditherMode: state.ditherMode,
     levels: state.levels, svgColors: [...state.svgColors],
@@ -425,7 +451,7 @@ function applySnapshot(snap) {
   Object.assign(state, snap);
   state.svgColors = [...snap.svgColors];
   syncUIFromState();
-  render();
+  refreshSource();
   _suppressSnapshot = false;
   refreshUndoRedo();
 }
@@ -445,6 +471,12 @@ function syncUIFromState() {
   document.getElementById('toneScaleVal').textContent = state.toneScale.toFixed(2);
   document.getElementById('levelsSlider').value = state.levels;
   document.getElementById('levelsVal').textContent = state.levels;
+  document.getElementById('imgScaleSlider').value = state.imgScale;
+  document.getElementById('imgScaleVal').textContent = state.imgScale.toFixed(2);
+  document.getElementById('offXSlider').value = state.offX;
+  document.getElementById('offXVal').textContent = state.offX;
+  document.getElementById('offYSlider').value = state.offY;
+  document.getElementById('offYVal').textContent = state.offY;
   document.getElementById('bgColor').value = state.bgColor;
   document.getElementById('bgHex').value = state.bgColor;
   document.getElementById('ditherMode').value = state.ditherMode;
@@ -500,8 +532,40 @@ function updateSlider(key, val) {
   else if(key==='scale'){ state.scale=n; document.getElementById('scaleVal').textContent=n.toFixed(2); }
   else if(key==='toneScale'){ state.toneScale=n; document.getElementById('toneScaleVal').textContent=n.toFixed(2); }
   else if(key==='levels'){ state.levels=parseInt(val); document.getElementById('levelsVal').textContent=val; buildSvgSlots(); }
+  else if(key==='imgScale'||key==='offX'||key==='offY'){
+    state[key]=n;
+    document.getElementById(key+'Val').textContent = key==='imgScale' ? n.toFixed(2) : n;
+    pushHistory(); refreshSource(); return;
+  }
   pushHistory();
   render();
+}
+
+function resetPosition() {
+  state.imgScale=1; state.offX=0; state.offY=0;
+  syncUIFromState(); pushHistory(); refreshSource();
+}
+
+// Redraw the source frame (image scale + X/Y) and the dithered result.
+function refreshSource() {
+  if (state.sourceImage) loadImageToCanvas();
+  else render();
+}
+
+// Draw the source into the frame. The frame keeps the crop ratio; the picture
+// is scaled around the frame centre and shifted by X/Y (percent of frame size).
+// Areas the picture no longer covers stay transparent and render as background.
+function drawSourceFrame(src, srcW, srcH) {
+  const c = computeCrop(srcW, srcH);
+  srcCanvas.width = c.w; srcCanvas.height = c.h;
+  srcCtx.clearRect(0, 0, c.w, c.h);
+  const s = state.imgScale;
+  const dw = srcW * s, dh = srcH * s;
+  const dx = c.w / 2 - dw / 2 + state.offX / 100 * c.w;
+  const dy = c.h / 2 - dh / 2 + state.offY / 100 * c.h;
+  srcCtx.drawImage(src, 0, 0, srcW, srcH, dx, dy, dw, dh);
+  pictureRect = { x: dx, y: dy, w: dw, h: dh };
+  return c;
 }
 
 function setBaseShape(shape) {
@@ -692,9 +756,7 @@ function animateVideo(){ if(!state.sourceVideo) return; renderFromVideoFrame(); 
 
 function renderFromVideoFrame() {
   const v=state.sourceVideo; if(!v||v.readyState<2) return;
-  const {sx,sy,w,h}=computeCrop(v.videoWidth,v.videoHeight);
-  srcCanvas.width=w; srcCanvas.height=h;
-  srcCtx.drawImage(v,sx,sy,w,h,0,0,w,h);
+  const {w,h}=drawSourceFrame(v,v.videoWidth,v.videoHeight);
   const dispW=Math.round(400*zoomLevel), dispH=Math.round(dispW*h/w);
   drawDithered(document.getElementById('ditheredCanvas'),dispW,dispH);
   updateSourceThumb();
@@ -702,9 +764,7 @@ function renderFromVideoFrame() {
 
 function loadImageToCanvas() {
   const img=state.sourceImage;
-  const {sx,sy,w,h}=computeCrop(img.width,img.height);
-  srcCanvas.width=w; srcCanvas.height=h;
-  srcCtx.drawImage(img,sx,sy,w,h,0,0,w,h);
+  drawSourceFrame(img,img.naturalWidth||img.width,img.naturalHeight||img.height);
   showCanvases(); render();
 }
 
@@ -743,11 +803,15 @@ function computeQuantized(cols, rows) {
   const pixData=srcCtx.getImageData(0,0,srcW,srcH).data;
   const threshold=state.threshold, contrast=state.contrast, levels=state.levels;
   const fsErr=new Float32Array(cols*rows);
+  const empty=new Uint8Array(cols*rows);
 
   for(let r=0;r<rows;r++) for(let c=0;c<cols;c++) {
+    // Cells whose centre falls outside the scaled/moved picture stay empty (background).
+    const ccx=(c+0.5)*srcW/cols, ccy=(r+0.5)*srcH/rows, pr=pictureRect;
+    if(pr && (ccx<pr.x || ccx>pr.x+pr.w || ccy<pr.y || ccy>pr.y+pr.h)){ empty[r*cols+c]=1; continue; }
     let sR=0,sG=0,sB=0,cnt=0;
     const x0=Math.floor(c*srcW/cols),y0=Math.floor(r*srcH/rows);
-    const x1=Math.floor((c+1)*srcW/cols),y1=Math.floor((r+1)*srcH/rows);
+    const x1=Math.max(x0+1,Math.floor((c+1)*srcW/cols)),y1=Math.max(y0+1,Math.floor((r+1)*srcH/rows));
     for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){
       const i=(y*srcW+x)*4; sR+=pixData[i]; sG+=pixData[i+1]; sB+=pixData[i+2]; cnt++;
     }
@@ -760,6 +824,7 @@ function computeQuantized(cols, rows) {
   if(mode==='floyd') {
     for(let r=0;r<rows;r++) for(let c=0;c<cols;c++){
       const idx=r*cols+c;
+      if(empty[idx]) continue;
       let val=applyContrast(fsErr[idx],contrast,threshold);
       if(state.invert) val=255-val;
       const qv=Math.round((val/255)*(levels-1))/(levels-1)*255;
@@ -771,6 +836,7 @@ function computeQuantized(cols, rows) {
   } else if(mode==='atkinson') {
     for(let r=0;r<rows;r++) for(let c=0;c<cols;c++){
       const idx=r*cols+c;
+      if(empty[idx]) continue;
       let val=applyContrast(fsErr[idx],contrast,threshold);
       if(state.invert) val=255-val;
       const qv=Math.round((val/255)*(levels-1))/(levels-1)*255;
@@ -783,12 +849,14 @@ function computeQuantized(cols, rows) {
   } else {
     for(let r=0;r<rows;r++) for(let c=0;c<cols;c++){
       const idx=r*cols+c;
+      if(empty[idx]) continue;
       let val=applyContrast(fsErr[idx],contrast,threshold);
       if(state.invert) val=255-val;
       if(mode==='ordered'){ const bv=(BAYER4[r%4][c%4]/16-0.5)*(255/levels); val=clamp(val+bv); }
       quantized[idx]=Math.min(levels-1,Math.round((val/255)*(levels-1)));
     }
   }
+  for(let i=0;i<empty.length;i++) if(empty[i]) quantized[i]=EMPTY_CELL;
   return quantized;
 }
 
@@ -807,6 +875,7 @@ function drawDithered(canvas, displayW, displayH) {
 
   for(let row=0;row<rows;row++) for(let col=0;col<cols;col++){
     let level=quantized[row*cols+col];
+    if(level===EMPTY_CELL) continue;
     level=Math.round(level*(LEVELS-1)/(levels-1));
     const t=level/(LEVELS-1);
     const raw=state.invertScale?(1-t):t;
@@ -877,6 +946,7 @@ function buildSvgString(w,h){
   let shapes='';
   for(let row=0;row<rows;row++) for(let col=0;col<cols;col++){
     let level=quantized[row*cols+col];
+    if(level===EMPTY_CELL) continue;
     level=Math.round(level*(LEVELS-1)/(levels-1));
     const t=level/(LEVELS-1);
     const raw=state.invertScale?(1-t):t;
@@ -923,9 +993,7 @@ function setExporting(on,label){
 // Render one video frame (cropped) into an offscreen canvas using the live pipeline
 function renderExportFrame(off,w,h){
   const v=state.sourceVideo;
-  const c=computeCrop(v.videoWidth,v.videoHeight);
-  srcCanvas.width=c.w; srcCanvas.height=c.h;
-  srcCtx.drawImage(v,c.sx,c.sy,c.w,c.h,0,0,c.w,c.h);
+  drawSourceFrame(v,v.videoWidth,v.videoHeight);
   drawDithered(off,w,h);
 }
 function seekVideo(v,t){
